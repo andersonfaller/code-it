@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="digite. o resto cresce.">
+<title>code·it</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="field" aria-hidden="true"></canvas>
+<canvas id="life" aria-hidden="true"></canvas>
+<canvas id="text" aria-hidden="true"></canvas>
+<textarea id="input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="prompt"></textarea>
+
+<nav id="ui">
+  <button id="help-btn" type="button" aria-label="ajuda" title="ajuda">?</button>
+  <button id="fs-btn" type="button" aria-label="tela cheia" title="tela cheia">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4"/></svg>
+  </button>
+</nav>
+
+<aside id="help" hidden>
+  <p class="lead">digite. o resto cresce.</p>
+  <pre><b>tree(9)</b> <b>flower(12)</b>
+<b>sun</b> <b>moon</b> <b>stars</b>
+<b>rain</b> ~ ~ ~ <b>river</b>
+{ <b>mandala(8)</b> }
+<b>vine</b> <b>root</b> <b>mushroom</b>
+<i>mirror(6)</i> <i>chaos</i> <i>night</i></pre>
+  <p>qualquer palavra também vira algo.<br>ctrl+s guarda a imagem · esc fecha</p>
+</aside>
+
+<script src="js/core.js"></script>
+<script src="js/field.js"></script>
+<script src="js/growers-plants.js"></script>
+<script src="js/growers-sky.js"></script>
+<script src="js/growers-geo.js"></script>
+<script src="js/lexicon.js"></script>
+<script src="js/editor.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
