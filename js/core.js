@@ -1,8 +1,9 @@
-/* code·it — core: hashing, seeded randomness, noise, palettes, drawing helpers */
+/* code·it — core: hashing, seeded randomness, noise, palette, ink drawing helpers */
 (function (G) {
   'use strict';
   const CI = (G.CI = G.CI || {});
   const TAU = Math.PI * 2;
+  const { max } = Math;
 
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -54,7 +55,6 @@
     const gy = [1, 1, -1, -1, 0, 0, 1, -1];
     const F2 = 0.5 * (Math.sqrt(3) - 1);
     const G2 = (3 - Math.sqrt(3)) / 6;
-
     return function noise2(xin, yin) {
       const s = (xin + yin) * F2;
       const i = Math.floor(xin + s), j = Math.floor(yin + s);
@@ -75,84 +75,6 @@
     };
   }
 
-  /* ---------- cosine palettes (Inigo Quilez) ----------
-     pal = [a.r a.g a.b, b.r b.g b.b, c.r c.g c.b, d.r d.g d.b]
-     color(t) = a + b * cos(2π (c t + d))                      */
-  function palRGB(pal, t) {
-    return [
-      clamp(pal[0] + pal[3] * Math.cos(TAU * (pal[6] * t + pal[9])), 0, 1),
-      clamp(pal[1] + pal[4] * Math.cos(TAU * (pal[7] * t + pal[10])), 0, 1),
-      clamp(pal[2] + pal[5] * Math.cos(TAU * (pal[8] * t + pal[11])), 0, 1),
-    ];
-  }
-  function palRGBs(pal, t, L) {
-    const c = palRGB(pal, t), k = 255 * (L === undefined ? 1 : L);
-    return Math.min(255, (c[0] * k) | 0) + ',' + Math.min(255, (c[1] * k) | 0) + ',' + Math.min(255, (c[2] * k) | 0);
-  }
-  function palCSS(pal, t, alpha, L) {
-    return 'rgba(' + palRGBs(pal, t, L) + ',' + (alpha === undefined ? 1 : alpha) + ')';
-  }
-
-  /* ---------- drawing helpers (all take a 2D context) ---------- */
-  const draw = {
-    seg(ctx, x1, y1, x2, y2) {
-      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-    },
-    // dark "ink" under a coloured stroke: gives the poster-like outline
-    inkSeg(ctx, x1, y1, x2, y2, w, color, inkA) {
-      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-      if (inkA) {
-        ctx.lineWidth = w + 2.2;
-        ctx.strokeStyle = 'rgba(0,0,0,' + inkA + ')';
-        ctx.stroke();
-      }
-      ctx.lineWidth = w;
-      ctx.strokeStyle = color;
-      ctx.stroke();
-    },
-    disc(ctx, x, y, r, fill) {
-      ctx.beginPath(); ctx.arc(x, y, Math.max(0.2, r), 0, TAU);
-      ctx.fillStyle = fill; ctx.fill();
-    },
-    circle(ctx, x, y, r, stroke, w) {
-      ctx.beginPath(); ctx.arc(x, y, Math.max(0.2, r), 0, TAU);
-      ctx.lineWidth = w; ctx.strokeStyle = stroke; ctx.stroke();
-    },
-    glow(ctx, x, y, r, rgb, a) {
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, 'rgba(' + rgb + ',' + a + ')');
-      g.addColorStop(0.35, 'rgba(' + rgb + ',' + a * 0.35 + ')');
-      g.addColorStop(1, 'rgba(' + rgb + ',0)');
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
-    },
-    // pointed leaf from (x,y) along angle a
-    leaf(ctx, x, y, a, len, wid, fill, stroke) {
-      ctx.save();
-      ctx.translate(x, y); ctx.rotate(a);
-      ctx.beginPath(); ctx.moveTo(0, 0);
-      ctx.quadraticCurveTo(len * 0.45, -wid, len, 0);
-      ctx.quadraticCurveTo(len * 0.45, wid, 0, 0);
-      ctx.fillStyle = fill; ctx.fill();
-      if (stroke) {
-        ctx.lineWidth = 0.8; ctx.strokeStyle = stroke; ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(len * 0.8, 0); ctx.stroke();
-      }
-      ctx.restore();
-    },
-    // rounded petal, from distance r0 outwards along angle a
-    petal(ctx, x, y, a, r0, len, wid, fill, stroke, sw) {
-      ctx.save();
-      ctx.translate(x, y); ctx.rotate(a);
-      ctx.beginPath(); ctx.moveTo(r0, 0);
-      ctx.bezierCurveTo(r0 + len * 0.25, -wid, r0 + len * 1.02, -wid * 0.9, r0 + len, 0);
-      ctx.bezierCurveTo(r0 + len * 1.02, wid * 0.9, r0 + len * 0.25, wid, r0, 0);
-      ctx.fillStyle = fill; ctx.fill();
-      if (stroke) { ctx.lineWidth = sw || 1; ctx.strokeStyle = stroke; ctx.stroke(); }
-      ctx.restore();
-    },
-  };
-
   const angleDiff = (target, a) => {
     let d = (target - a) % TAU;
     if (d > Math.PI) d -= TAU;
@@ -160,9 +82,90 @@
     return d;
   };
 
+  /* ---------- palette: flat, bold colours on paper, black ink ---------- */
+  const PAPER = '#f7f3ea';
+  const COLORS = {
+    red: '#e8412c', vermilion: '#ff6b35', orange: '#ff9f1c', yellow: '#ffcf21',
+    green: '#14995b', leaf: '#74c044', teal: '#00a6a0', blue: '#2350d8', sky: '#4fb6ff',
+    violet: '#7b4ddb', pink: '#ff6fae', brown: '#a0623a', white: '#fffdf7', ink: '#161616',
+  };
+  const COLOR_NAMES = Object.keys(COLORS);
+  // darker twins, legible as text on paper
+  const TEXT_COLORS = Object.assign({}, COLORS, {
+    yellow: '#c79500', orange: '#e07800', leaf: '#3f8f22', sky: '#1683dc', pink: '#e2408a',
+    vermilion: '#e8501a', white: '#161616',
+  });
+  const INK = COLORS.ink;
+
+  /* ---------- ink helpers: everything gets a strong black contour ---------- */
+  const D = {
+    ink(ctx, w) {
+      ctx.lineWidth = w; ctx.strokeStyle = INK; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    },
+    finish(ctx, fill, w) {
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (w) { D.ink(ctx, w); ctx.stroke(); }
+    },
+    circle(ctx, x, y, r, fill, w) {
+      ctx.beginPath(); ctx.arc(x, y, max(0.5, r), 0, TAU); D.finish(ctx, fill, w);
+    },
+    ellipse(ctx, x, y, rx, ry, rot, fill, w) {
+      ctx.beginPath(); ctx.ellipse(x, y, max(0.5, rx), max(0.5, ry), rot || 0, 0, TAU); D.finish(ctx, fill, w);
+    },
+    poly(ctx, pts, fill, w, open) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      if (!open) ctx.closePath();
+      D.finish(ctx, fill, w);
+    },
+    line(ctx, x1, y1, x2, y2, w) {
+      D.ink(ctx, w);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    },
+    // a coloured band with an ink contour (polyline)
+    band(ctx, pts, color, bw, w) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.lineWidth = bw + 2 * w; ctx.strokeStyle = INK; ctx.stroke();
+      ctx.lineWidth = bw; ctx.strokeStyle = color; ctx.stroke();
+    },
+    // union of circles with a single outer contour
+    blob(ctx, circles, fill, w) {
+      D.ink(ctx, w * 2);
+      for (const c of circles) { ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, TAU); ctx.stroke(); }
+      ctx.fillStyle = fill;
+      for (const c of circles) { ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, TAU); ctx.fill(); }
+    },
+    leaf(ctx, x, y, a, len, wid, fill, w) {
+      ctx.save();
+      ctx.translate(x, y); ctx.rotate(a);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(len * 0.5, -wid, len, 0);
+      ctx.quadraticCurveTo(len * 0.5, wid, 0, 0);
+      D.finish(ctx, fill, w);
+      D.ink(ctx, w * 0.6);
+      ctx.beginPath(); ctx.moveTo(len * 0.12, 0); ctx.lineTo(len * 0.72, 0); ctx.stroke();
+      ctx.restore();
+    },
+    // drop pointing up, centred on (x, y)
+    drop(ctx, x, y, r, fill, w) {
+      ctx.beginPath();
+      ctx.moveTo(x, y - r * 1.25);
+      ctx.bezierCurveTo(x + r * 0.35, y - r * 0.6, x + r, y - r * 0.1, x + r, y + r * 0.3);
+      ctx.arc(x, y + r * 0.3, r, 0, Math.PI);
+      ctx.bezierCurveTo(x - r, y - r * 0.1, x - r * 0.35, y - r * 0.6, x, y - r * 1.25);
+      ctx.closePath();
+      D.finish(ctx, fill, w);
+    },
+  };
+
   Object.assign(CI, {
-    TAU, clamp, lerp, mix32, fnvStep, FNV0, hash32, rng, makeNoise,
-    palRGB, palRGBs, palCSS, draw, angleDiff,
-    growers: CI.growers || {},
+    TAU, clamp, lerp, mix32, fnvStep, FNV0, hash32, rng, makeNoise, angleDiff,
+    PAPER, INK, COLORS, COLOR_NAMES, TEXT_COLORS, D,
+    motifs: CI.motifs || {},
   });
 })(window);
