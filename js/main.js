@@ -9,7 +9,11 @@
   const app = { text: '', toks: [], chunks: [], keys: [], latest: { id: 0, fresh: new Map(), at: null }, version: 0 };
   const lastGood = new Map();
   let runId = 0, runTimer = 0, idleTimer = 0, lastEdit = -1e9, goalX = null, prevOutputs = new Map();
-  let themeName = localStorage.getItem('codeit.theme') || 'claro';
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* unavailable or full */ } },
+  };
+  let themeName = store.get('codeit.theme') || 'claro';
   if (!CI.THEMES[themeName]) themeName = 'claro';
 
   /* ---------- results ---------- */
@@ -247,7 +251,7 @@
   }
   function cycleTheme() {
     themeName = CI.THEME_ORDER[(CI.THEME_ORDER.indexOf(themeName) + 1) % CI.THEME_ORDER.length];
-    localStorage.setItem('codeit.theme', themeName);
+    store.set('codeit.theme', themeName);
     applyTheme();
     flashNote(CI.THEMES[themeName].label);
   }
@@ -303,14 +307,14 @@
     clearTimeout(saveT);
     saveT = setTimeout(() => {
       const h = app.text ? '#' + CI.encode(app.text) : ' ';
-      history.replaceState(null, '', h === ' ' ? location.pathname + location.search : h);
-      try { localStorage.setItem('codeit.code', app.text); } catch (e) { /* full */ }
+      try { history.replaceState(null, '', h === ' ' ? location.pathname + location.search : h); } catch (e) { /* sandboxed */ }
+      store.set('codeit.code', app.text);
     }, 500);
   }
   function load() {
     const h = location.hash.slice(1);
     const fromHash = h ? CI.decode(h) : null;
-    const t = fromHash !== null ? fromHash : localStorage.getItem('codeit.code') || '';
+    const t = fromHash !== null ? fromHash : store.get('codeit.code') || '';
     ta.value = t;
     ta.setSelectionRange(t.length, t.length);
     sync(false);

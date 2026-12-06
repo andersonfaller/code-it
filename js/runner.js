@@ -33,25 +33,35 @@
     const parts = CI.rt.map((f) => '(' + f.toString() + ')(L);').join('\n');
     const src = '"use strict";\nconst L = Object.create(null);\n' + parts +
       '\nconst run = (' + CI.rtExec.toString() + ')(L, (m) => postMessage(m), true);\n' +
-      'onmessage = (e) => run(e.data);\n';
-    let url = null, worker = null, busy = null, timer = 0, fallback = null, seq = 0;
+      'onmessage = (e) => run(e.data);\npostMessage({ type: "ready" });\n';
+    let url = null, worker = null, busy = null, timer = 0, fallback = null, seq = 0, everReady = false, pending = null;
 
+    /* no worker (blocked by the browser or the page's host): run on the page itself */
+    function useFallback() {
+      if (fallback) return;
+      if (worker) worker.terminate();
+      worker = null; busy = null;
+      clearTimeout(timer);
+      const L = Object.create(null);
+      CI.rt.forEach((part) => part(L));
+      fallback = CI.rtExec(L, (m) => onMessage(m), false);
+      if (pending) { const p = pending; setTimeout(() => fallback(p), 0); }
+    }
     function spawn() {
       try {
         if (!url) url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
         worker = new Worker(url);
         worker.onmessage = (e) => {
           const m = e.data;
+          if (m.type === 'ready') { everReady = true; return; }
           if (m.type === 'at') { if (busy && m.id === busy.id) busy.at = m.i; return; }
           if (m.type === 'done' && busy && m.id === busy.id) { clearTimeout(timer); busy = null; }
           onMessage(m);
         };
-        worker.onerror = (e) => { e.preventDefault(); };
+        worker.onerror = (e) => { e.preventDefault(); if (!everReady) useFallback(); };
+        if (!everReady) setTimeout(() => { if (!everReady) useFallback(); }, 2500);
       } catch (e) {
-        worker = null;
-        const L = Object.create(null);
-        CI.rt.forEach((part) => part(L));
-        fallback = CI.rtExec(L, (m) => onMessage(m), false);
+        useFallback();
       }
     }
     spawn();
@@ -65,12 +75,13 @@
     return {
       run(chunks, timeout) {
         const id = ++seq;
+        pending = { id, chunks };
         if (fallback) { setTimeout(() => fallback({ id, chunks }), 0); return id; }
         if (busy) kill();
         busy = { id, at: chunks.length ? chunks[0].i : 0 };
         worker.postMessage({ id, chunks });
         timer = setTimeout(() => {
-          if (!busy || busy.id !== id) return;
+          if (!busy || busy.id !== id || !worker) return;
           const at = busy.at;
           busy = null;
           kill();

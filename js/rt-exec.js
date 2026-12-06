@@ -183,6 +183,7 @@
         count++;
       }
       let error = null;
+      const before = useGlobals ? null : new Set(Object.getOwnPropertyNames(globalThis));
       H.seedValue = 1; H.reseed();
       running = true;
       try {
@@ -196,6 +197,7 @@
       }
       running = false; outs = null;
       cleanup();
+      if (before) for (const k of Object.getOwnPropertyNames(globalThis)) if (!before.has(k)) { try { delete globalThis[k]; } catch (e) { /* ignore */ } }
       let payload = results.slice();
       try {
         post({ type: 'done', id: runId, results: payload, syntax, error, ran: count, ms: Date.now() - t0 });
