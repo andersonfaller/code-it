@@ -1,42 +1,55 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<meta name="description" content="digite. o resto cresce.">
-<title>code·it</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="css/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f7f3ea">
+  <title>code·it</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-<canvas id="paper" aria-hidden="true"></canvas>
-<canvas id="life" aria-hidden="true"></canvas>
-<canvas id="text" aria-hidden="true"></canvas>
-<textarea id="input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="prompt"></textarea>
+  <canvas id="code" aria-hidden="true"></canvas>
+  <textarea id="input" wrap="off" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+    aria-label="código javascript; cada linha mostra seu resultado"></textarea>
 
-<nav id="ui">
-  <button id="help-btn" type="button" aria-label="ajuda" title="ajuda">?</button>
-  <button id="fs-btn" type="button" aria-label="tela cheia" title="tela cheia">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4"/></svg>
-  </button>
-</nav>
+  <nav id="ui" aria-label="opções">
+    <button id="theme-btn" type="button" aria-label="trocar tema">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z"/></svg>
+    </button>
+    <button id="help-btn" type="button" aria-label="ajuda" aria-expanded="false" aria-controls="help">?</button>
+    <button id="fs-btn" type="button" aria-label="tela cheia" title="tela cheia">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>
+    </button>
+  </nav>
+  <div id="note" aria-live="polite"></div>
 
-<aside id="help" hidden>
-  <p class="lead">digite. cada palavra brota da anterior.</p>
-  <pre><b>árvore</b> <b>flor(8)</b> <b>sol</b>
-<b>pássaro</b> <b>nuvem</b> <b>chuva</b> <b>rio</b>
-<b>montanha</b> <b>lua</b> <b>estrela(6)</b>
-<b>cogumelo</b> <b>peixe</b> <b>borboleta</b></pre>
-  <p>nova linha, novo galho.<br>qualquer palavra também vira forma.<br>ctrl+s guarda a imagem · esc fecha</p>
-</aside>
+  <aside id="help" hidden>
+    <p class="lead">javascript ao vivo: cada linha mostra o seu resultado. clique num exemplo para usá-lo.</p>
+    <pre data-ex>2 ** 10 / 3</pre>
+    <pre data-ex>let v = [3, 4]
+norm(v)</pre>
+    <pre data-ex>let A = [[2, 1], [1, 3]]
+det(A)
+inv(A)
+mul(A, [1, 2])</pre>
+    <pre data-ex>plot(x => sin(x) / x, -15, 15)</pre>
+    <p class="fns"><b>sqrt sin log fact</b> · <b>range linspace sum mean std</b> · <b>add sub dot cross norm</b>
+      · <b>mul inv det solve eig</b> · <b>deriv integrate root</b> · <b>plot scatter bar hist vectors</b>
+      <br>vetores e matrizes somam com <b>add(a, b)</b>, não com <b>+</b></p>
+    <p class="keys">ctrl+enter executa já · alt+t tema · ctrl+/ comenta · ctrl+s salva · esc fecha</p>
+  </aside>
 
-<script src="js/core.js"></script>
-<script src="js/motifs-nature.js"></script>
-<script src="js/motifs-shapes.js"></script>
-<script src="js/lexicon.js"></script>
-<script src="js/composer.js"></script>
-<script src="js/editor.js"></script>
-<script src="js/main.js"></script>
+  <script src="js/core.js"></script>
+  <script src="js/syntax.js"></script>
+  <script src="js/rt-math.js"></script>
+  <script src="js/rt-linalg.js"></script>
+  <script src="js/rt-plot.js"></script>
+  <script src="js/rt-exec.js"></script>
+  <script src="js/runner.js"></script>
+  <script src="js/output.js"></script>
+  <script src="js/editor.js"></script>
+  <script src="js/main.js"></script>
 </body>
 </html>

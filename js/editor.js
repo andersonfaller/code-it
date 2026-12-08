@@ -1,165 +1,312 @@
-/* code·it — editor: lays out and paints the prompt in ink on paper (monospace, from the
-   top-left corner). Words carry the colour of the motif they planted.                 */
+/* code·it — editor: paints the code on a canvas from the top-left corner (monospace, char wrap),
+   with syntax colours, results to the right of each statement, and blocks (matrices, plots,
+   printed text) that open below it with a smooth animation.                              */
 (function (G) {
   'use strict';
   const CI = G.CI, TAU = CI.TAU;
-  const FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace';
-  const NAMES = CI.COLOR_NAMES;
-  const ACCENTS = ['red', 'blue', 'yellow', 'green', 'pink', 'orange', 'violet', 'teal'];
 
   CI.createEditor = function (canvas) {
     const ctx = canvas.getContext('2d');
-    let W = 0, H = 0, dpr = 1, fs = 16, cw = 9.6, lh = 26, pad = 26, cols = 80;
-    let text = '', runs = [], L = null;
-    let scroll = 0, scrollTarget = 0, lastTypeTime = -10;
+    let W = 0, H = 0, dpr = 1, fs = 15, cw = 9, lh = 24, pad = 26, cols = 80;
+    let theme = CI.THEMES.claro, font = '', fontI = '';
+    let text = '', toks = [], runs = [];
+    let cx = new Float32Array(1), crow = new Int32Array(1), rows = [{ s: 0, e: 0, line: 0 }], lastRow = [0], lineRight = [0];
+    let rowY = new Float32Array(1), contentH = 0;
+    let outputs = new Map(), gaps = new Map();
+    let scroll = 0, scrollTarget = 0, follow = true;
+    let caret = 0, selS = 0, selE = 0, match = null, lastTypeTime = -10;
     const recent = [], ripples = [];
-
-    const font = () => fs + 'px ' + FONT;
+    const metrics = () => ({ cw, lh, fs });
 
     function resize(w, h, ratio) {
       W = w; H = h; dpr = ratio;
       canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
-      fs = Math.round(CI.clamp(Math.min(W, H) * 0.022, 13, 21));
-      ctx.font = font();
+      fs = Math.round(CI.clamp(Math.min(W, H) * 0.02, 13, 18));
+      font = fs + 'px ' + CI.FONT; fontI = 'italic ' + font;
+      ctx.font = font;
       cw = ctx.measureText('M').width || fs * 0.6;
-      lh = Math.round(fs * 1.6);
-      pad = Math.round(fs * 1.7);
-      cols = Math.max(12, Math.floor((W - pad * 2) / cw));
+      lh = Math.round(fs * 1.7);
+      pad = Math.round(Math.max(fs * 1.6, Math.min(W * 0.04, 56)));
+      cols = Math.max(16, Math.floor((W - pad * 2) / cw));
+      layout();
+      remeasure();
     }
 
-    function layout(t) {
-      const n = t.length, pos = new Float32Array(2 * (n + 1)), right = new Float32Array(n + 1);
-      let col = 0, row = 0, maxX = 0;
+    const countNl = (s, a, b) => { let c = 0; for (let i = a; i < b; i++) if (s.charCodeAt(i) === 10) c++; return c; };
+
+    function setText(t, tokens) {
+      // keep the open blocks attached to their lines when lines are added or removed above them
+      let p = 0;
+      const m = Math.min(t.length, text.length);
+      while (p < m && t.charCodeAt(p) === text.charCodeAt(p)) p++;
+      const delta = countNl(t, 0, t.length) - countNl(text, 0, text.length);
+      if (delta) {
+        const pl = countNl(text, 0, p), next = new Map();
+        for (const [ln, g] of gaps) {
+          const nl = ln > pl ? Math.max(pl, ln + delta) : ln;
+          if (!next.has(nl) || next.get(nl) < g) next.set(nl, g);
+        }
+        gaps = next;
+      }
+      if (t.length < text.length) recent.length = 0;
+      text = t; toks = tokens;
+      layout();
+    }
+
+    function layout() {
+      const n = text.length;
+      cx = new Float32Array(n + 1); crow = new Int32Array(n + 1);
+      rows = []; lastRow = []; lineRight = [];
+      let col = 0, row = 0, line = 0, rs = 0;
       for (let i = 0; i < n; i++) {
-        right[i] = maxX;
-        const c = t.charCodeAt(i);
-        if (c === 10) { pos[2 * i] = pad + col * cw; pos[2 * i + 1] = pad + row * lh; col = 0; row++; continue; }
-        const wide = c >= 0xd800 && c <= 0xdbff;
-        if (col >= cols || (wide && col >= cols - 1)) { col = 0; row++; }
-        pos[2 * i] = pad + col * cw; pos[2 * i + 1] = pad + row * lh;
+        const c = text.charCodeAt(i);
+        if (c !== 10 && col >= cols) { rows.push({ s: rs, e: i, line }); row++; col = 0; rs = i; }
+        cx[i] = pad + col * cw; crow[i] = row;
+        if (c === 10) {
+          rows.push({ s: rs, e: i, line }); lastRow[line] = row; lineRight[line] = Math.max(lineRight[line] || 0, pad + col * cw);
+          row++; col = 0; rs = i + 1; line++;
+          continue;
+        }
         col++;
-        maxX = Math.max(maxX, pad + col * cw);
+        lineRight[line] = Math.max(lineRight[line] || 0, pad + col * cw);
       }
-      right[n] = maxX;
-      if (col >= cols) { col = 0; row++; }
-      pos[2 * n] = pad + col * cw; pos[2 * n + 1] = pad + row * lh;
-      return {
-        pos, cw, lh, rows: row + 1,
-        // the area the text occupies up to a given character (plus room for the rest of the line)
-        textBox: (end) => ({ x: Math.min(W, Math.max(right[end] + cw * 10, W * 0.28)), y: pos[2 * Math.min(end, n) + 1] + lh * 3 }),
-      };
-    }
-
-    function setText(t, kinds, colors, lay) {
-      if (t.length <= text.length) recent.length = 0;
-      text = t; L = lay;
+      if (col >= cols && n > 0) { rows.push({ s: rs, e: n, line }); row++; col = 0; rs = n; }
+      cx[n] = pad + col * cw; crow[n] = row;
+      rows.push({ s: rs, e: n, line }); lastRow[line] = row;
+      if (lineRight[line] === undefined) lineRight[line] = pad + col * cw;
+      rowY = new Float32Array(rows.length);
+      // coloured runs, cut at row breaks
       runs = [];
-      let cur = null;
-      for (let i = 0; i < t.length; i++) {
-        const c = t.charCodeAt(i);
-        if (c === 10 || c === 13) { cur = null; continue; }
-        const y = L.pos[2 * i + 1], kd = kinds[i], col = colors[i];
-        const isLow = c >= 0xdc00 && c <= 0xdfff;
-        if (cur && y === cur.y && ((kd === cur.kind && col === cur.color) || isLow)) { cur.e = i + 1; continue; }
-        cur = { s: i, e: i + 1, x: L.pos[2 * i], y, kind: kd, color: col };
-        runs.push(cur);
-      }
-      for (const r of runs) {
-        r.str = t.slice(r.s, r.e).replace(/\t/g, ' ');
-        r.name = r.color >= 0 ? NAMES[r.color] : null;
+      for (const tk of toks) {
+        if (tk.t === 'ws' || tk.t === 'nl') continue;
+        let a = tk.s;
+        while (a < tk.e) {
+          const r = crow[a];
+          let b = a;
+          while (b < tk.e && crow[b] === r && text.charCodeAt(b) !== 10) b++;
+          if (b > a) runs.push({ row: r, x: cx[a], s: text.slice(a, b).replace(/\t/g, ' '), c: tk.c });
+          a = b;
+          while (a < tk.e && text.charCodeAt(a) === 10) a++;
+        }
       }
     }
 
-    function caretXY(i) {
-      if (!L) return [pad, pad];
-      const j = Math.min(i, text.length);
-      return [L.pos[2 * j], L.pos[2 * j + 1] - scroll];
+    /* outputs: Map line → { inline, block: [items], dim, err, errDim, indent } */
+    function setOutputs(map) { outputs = map; remeasure(); }
+    function remeasure() {
+      const m = metrics();
+      for (const o of outputs.values()) {
+        o.x = pad + Math.min(o.indent || 0, 24) * cw + cw * 1.2;
+        o.h = o.block && o.block.length ? CI.out.measure(o.block, m, Math.max(120, W - o.x - pad)) + lh * 0.45 : 0;
+      }
     }
+
+    function setCaret(c, s, e, mt) {
+      if (c !== caret || s !== selS || e !== selE) follow = true;
+      caret = c; selS = s; selE = e; match = mt;
+    }
+    function setTheme(t) { theme = t; }
+    function scrollBy(dy) { follow = false; scrollTarget = CI.clamp(scrollTarget + dy, 0, Math.max(0, contentH - H)); }
 
     function noteTyped(i0, i1, time) {
       lastTypeTime = time;
-      for (let i = i0; i < i1; i++) recent.push({ i, t: time, c: ACCENTS[(i * 7) % ACCENTS.length] });
+      for (let i = i0; i < i1; i++) recent.push({ i, t: time, c: theme.flash[(i * 7) % theme.flash.length] });
       while (recent.length > 40) recent.shift();
-      const [x, y] = caretXY(Math.max(0, i1 - 1));
-      ripples.push({ x: x + cw * 0.5, y: y + scroll + lh * 0.5, t: time });
+      const j = Math.max(0, Math.min(text.length, i1 - 1));
+      ripples.push({ i: j, t: time });
       if (ripples.length > 12) ripples.shift();
     }
 
-    function render(time, dt, caret) {
-      if (L) {
-        const cy = L.pos[2 * Math.min(caret, text.length) + 1];
-        if (cy + lh + pad > scrollTarget + H) scrollTarget = cy + lh + pad - H;
+    /* geometry */
+    function indexAt(x, y) {
+      const yy = y + scroll;
+      let r = 0;
+      while (r + 1 < rows.length && rowY[r + 1] <= yy) r++;
+      return nearestInRow(r, x);
+    }
+    function nearestInRow(r, x) {
+      const row = rows[r];
+      let best = row.s, bd = Infinity;
+      for (let i = row.s; i <= row.e; i++) {
+        const d = Math.abs(cx[i] - x);
+        if (d < bd) { bd = d; best = i; }
+      }
+      return best;
+    }
+    function moveVertical(i, dir, goalX) {
+      const r = crow[Math.min(i, text.length)] + dir;
+      if (r < 0) return 0;
+      if (r >= rows.length) return text.length;
+      return nearestInRow(r, goalX);
+    }
+    const caretX = (i) => cx[Math.min(i, text.length)];
+    const inlineRoom = (ln) => Math.floor((W - pad * 0.5 - ((lineRight[ln] || pad) + cw * 2)) / cw) - 2;
+    const lineOfIndex = (i) => rows[crow[Math.min(i, text.length)]].line;
+
+    /* ---------- frame ---------- */
+    function render(time, dt) {
+      // animate the space under each statement towards its block's height
+      const k = Math.min(1, dt * 14);
+      for (const [ln, o] of outputs) {
+        const g = gaps.get(ln) || 0, T = o.h || 0;
+        const ng = Math.abs(T - g) < 0.5 ? T : g + (T - g) * k;
+        if (ng > 0) gaps.set(ln, ng); else gaps.delete(ln);
+      }
+      for (const [ln, g] of gaps) {
+        if (outputs.has(ln) && outputs.get(ln).h) continue;
+        const ng = g * (1 - k);
+        if (ng < 0.5) gaps.delete(ln); else gaps.set(ln, ng);
+      }
+      let y = pad;
+      for (let r = 0; r < rows.length; r++) {
+        rowY[r] = y;
+        y += lh;
+        const ln = rows[r].line;
+        if (lastRow[ln] === r && gaps.has(ln)) y += gaps.get(ln);
+      }
+      contentH = y + pad;
+
+      if (follow) {
+        const cr = crow[Math.min(caret, text.length)], cy = rowY[cr], ln = rows[cr].line;
+        let bottom = cy + lh + pad;
+        const o = outputs.get(ln);
+        if (o && o.h && lastRow[ln] === cr && o.h + lh * 2 < H - pad * 2) bottom += Math.max(o.h, gaps.get(ln) || 0);
+        if (bottom > scrollTarget + H) scrollTarget = bottom - H;
         if (cy - pad < scrollTarget) scrollTarget = Math.max(0, cy - pad);
       }
-      scroll += (scrollTarget - scroll) * Math.min(1, dt * 8);
+      scrollTarget = CI.clamp(scrollTarget, 0, Math.max(0, contentH - H));
+      scroll += (scrollTarget - scroll) * Math.min(1, dt * 10);
       if (Math.abs(scroll - scrollTarget) < 0.3) scroll = scrollTarget;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, W, H);
-
-      // a thin ink ring answers each keystroke
-      for (let k = ripples.length - 1; k >= 0; k--) {
-        const p = ripples[k], age = time - p.t;
-        if (age > 0.7) { ripples.splice(k, 1); continue; }
-        ctx.beginPath();
-        ctx.arc(p.x, p.y - scroll, 6 + age * 55, 0, TAU);
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = 'rgba(22,22,22,' + (1 - age / 0.7) * 0.3 + ')';
-        ctx.stroke();
-      }
-
-      ctx.font = font();
-      ctx.textBaseline = 'top';
+      ctx.fillStyle = theme.bg;
+      ctx.fillRect(0, 0, W, H);
       const yo = (lh - fs) / 2 - scroll;
-      for (const r of runs) {
-        const y = r.y + yo;
-        if (y < -lh || y > H) continue;
-        const width = (r.e - r.s) * cw;
-        ctx.fillStyle = 'rgba(247,243,234,0.86)';
-        ctx.fillRect(r.x - 2, y - (lh - fs) / 2 + 2, width + 4, lh - 4);
-        let fill = 'rgba(22,22,22,0.88)', line = null;
-        switch (r.kind) {
-          case 1: fill = CI.TEXT_COLORS[r.name] || fill; line = r.name; break;
-          case 7: line = r.name; break;
-          case 2: fill = CI.TEXT_COLORS.violet; break;
-          case 3: fill = r.name ? CI.TEXT_COLORS[r.name] : 'rgba(22,22,22,0.55)'; break;
-          case 4: fill = r.name ? CI.TEXT_COLORS[r.name] : 'rgba(22,22,22,0.55)'; break;
-          case 6: fill = 'rgba(22,22,22,' + (0.5 + 0.4 * Math.sin(time * 6)) + ')'; break;
-          default: break;
-        }
-        ctx.fillStyle = fill;
-        ctx.fillText(r.str, r.x, y);
-        if (line && CI.COLORS[line]) {
-          ctx.fillStyle = line === 'white' ? CI.INK : CI.COLORS[line];
-          ctx.fillRect(r.x, y + fs + 2, width, Math.max(2, fs * 0.13));
+      const vis = (r) => rowY[r] - scroll > -lh && rowY[r] - scroll < H;
+
+      // current line, selection, matching brackets
+      const cr = crow[Math.min(caret, text.length)];
+      if (selS === selE) {
+        ctx.globalAlpha = theme.dark ? 0.05 : 0.045;
+        ctx.fillStyle = theme.text;
+        ctx.fillRect(0, rowY[cr] - scroll, W, lh);
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = theme.sel;
+        for (let r = crow[selS]; r <= crow[Math.min(selE, text.length)]; r++) {
+          if (!vis(r)) continue;
+          const a = Math.max(selS, rows[r].s), b = Math.min(selE, rows[r].e);
+          const x1 = b < selE && rows[r].e < text.length && text.charCodeAt(rows[r].e) === 10 ? cx[b] + cw * 0.5 : cx[b];
+          ctx.fillRect(cx[a], rowY[r] - scroll + 1, Math.max(2, x1 - cx[a]), lh - 2);
         }
       }
+      if (match) {
+        ctx.fillStyle = match[1] < 0 ? 'rgba(220,50,47,0.25)' : theme.match;
+        for (const i of match) if (i >= 0) ctx.fillRect(cx[i] - 1, rowY[crow[i]] - scroll + 3, cw + 2, lh - 6);
+      }
 
-      // freshly typed glyphs flash in colour, then settle into ink
-      if (recent.length && L) {
-        for (const q of recent) {
-          const age = time - q.t;
-          if (age > 0.6 || q.i >= text.length) continue;
-          const ch = text[q.i];
-          if (ch === '\n' || ch === ' ') continue;
-          ctx.globalAlpha = 1 - age / 0.6;
-          ctx.fillStyle = CI.TEXT_COLORS[q.c];
-          ctx.fillText(ch, L.pos[2 * q.i], L.pos[2 * q.i + 1] + yo);
-        }
+      // keystroke rings
+      for (let q = ripples.length - 1; q >= 0; q--) {
+        const p = ripples[q], age = time - p.t;
+        if (age > 0.6 || p.i > text.length) { ripples.splice(q, 1); continue; }
+        ctx.beginPath();
+        ctx.arc(cx[p.i] + cw / 2, rowY[crow[p.i]] - scroll + lh / 2, 5 + age * 46, 0, TAU);
+        ctx.lineWidth = 1.2;
+        ctx.globalAlpha = (1 - age / 0.6) * 0.28;
+        ctx.strokeStyle = theme.text;
+        ctx.stroke();
         ctx.globalAlpha = 1;
       }
 
-      const [cx, cyS] = caretXY(caret);
+      // code
+      ctx.textBaseline = 'top';
+      ctx.font = font;
+      for (const r of runs) {
+        if (!vis(r.row)) continue;
+        if (r.c === 'com') ctx.font = fontI;
+        ctx.fillStyle = theme[r.c] || (r.c === 'punc' ? theme.op : r.c === 'bad' ? theme.err : theme.text);
+        ctx.fillText(r.s, r.x, rowY[r.row] + yo);
+        if (r.c === 'com') ctx.font = font;
+      }
+      if (!text.length) {
+        ctx.globalAlpha = 0.75;
+        ctx.font = fontI; ctx.fillStyle = theme.com;
+        ctx.fillText('// escreva javascript:  sqrt(2) · [1, 2] · plot(sin, -pi, pi)', pad + cw * 1.5, rowY[0] + yo);
+        ctx.font = font; ctx.globalAlpha = 1;
+      }
+
+      // freshly typed glyphs flash in colour
+      for (const q of recent) {
+        const age = time - q.t;
+        if (age > 0.55 || q.i >= text.length) continue;
+        const ch = text[q.i];
+        if (ch === '\n' || ch === ' ') continue;
+        ctx.globalAlpha = 1 - age / 0.55;
+        ctx.fillStyle = q.c;
+        ctx.fillText(ch, cx[q.i], rowY[crow[q.i]] + yo);
+      }
+      ctx.globalAlpha = 1;
+
+      drawOutputs(time, yo);
+
+      // caret
       const since = time - lastTypeTime;
-      const blink = since < 0.7 ? 1 : 0.5 + 0.5 * Math.cos((since - 0.7) * 4.2);
-      ctx.fillStyle = 'rgba(22,22,22,' + (0.2 + 0.8 * blink) + ')';
-      ctx.fillRect(cx, cyS + lh * 0.1, Math.max(2, cw * 0.14), lh * 0.8);
+      const blink = since < 0.6 ? 1 : 0.5 + 0.5 * Math.cos((since - 0.6) * 4.4);
+      ctx.globalAlpha = 0.25 + 0.75 * blink;
+      ctx.fillStyle = theme.caret;
+      ctx.fillRect(cx[Math.min(caret, text.length)], rowY[cr] - scroll + lh * 0.14, Math.max(2, cw * 0.13), lh * 0.72);
+      ctx.globalAlpha = 1;
+    }
+
+    function drawOutputs(time, yo) {
+      const m = metrics();
+      for (const [ln, o] of outputs) {
+        const r = lastRow[ln];
+        if (r === undefined) continue;
+        const rowTop = rowY[r] - scroll;
+        // inline: result to the right of the statement
+        const inl = o.err ? { t: 'err', s: o.err } : o.inline;
+        if (inl && rowTop > -lh && rowTop < H) {
+          const prefix = inl.t === 'err' ? '✗ ' : inl.t === 'print' ? '› ' : inl.c === 'muted' ? '' : '= ';
+          const str = inl.s;
+          let x = Math.max(lineRight[ln] + cw * 2.5, pad + cw * Math.min(26, Math.round(cols * 0.5)));
+          const need = (prefix.length + str.length) * cw;
+          if (x + need > W - pad * 0.5) x = Math.max(lineRight[ln] + cw * 2, W - pad * 0.5 - need);
+          ctx.globalAlpha = (inl.t === 'err' ? (o.errDim ? 0.45 : 1) : o.dim ? 0.38 : 1) * fadeIn(o, time);
+          ctx.fillStyle = theme.muted;
+          ctx.fillText(prefix, x, rowTop + (lh - fs) / 2);
+          ctx.fillStyle = inl.t === 'err' ? theme.err : CI.out.col(theme, inl.t === 'print' ? inl.c || 'print' : inl.c);
+          const room = Math.floor((W - pad * 0.3 - x) / cw) - prefix.length;
+          ctx.fillText(str.length > room ? str.slice(0, Math.max(1, room - 1)) + '…' : str, x + prefix.length * cw, rowTop + (lh - fs) / 2);
+          ctx.globalAlpha = 1;
+        }
+        // block: below the statement
+        const g = gaps.get(ln) || 0;
+        if (!o.block || !o.block.length || g < 1) continue;
+        const top = rowTop + lh;
+        if (top > H || top + g < 0) continue;
+        ctx.save();
+        ctx.beginPath(); ctx.rect(0, top, W, g); ctx.clip();
+        ctx.globalAlpha = (o.dim ? 0.38 : 1) * fadeIn(o, time);
+        ctx.fillStyle = theme.rule;
+        ctx.fillRect(o.x - cw * 0.85, top + 2, 2, Math.max(0, o.h - lh * 0.45 - 2));
+        for (const it of o.block) {
+          const iy = top + lh * 0.12 + it._y;
+          if (iy > H || iy + it._hh < 0) continue;
+          CI.out.draw(ctx, it, o.x, iy + (lh - fs) / 2, theme, m, dpr);
+        }
+        ctx.restore();
+      }
+    }
+    function fadeIn(o, time) {
+      if (o.born === undefined) o.born = time;
+      return Math.min(1, (time - o.born) / 0.18);
     }
 
     return {
-      resize, layout, setText, render, noteTyped, caretXY,
-      get lineHeight() { return lh; },
-      get charWidth() { return cw; },
+      resize, setText, setOutputs, setCaret, setTheme, render, noteTyped, indexAt, moveVertical,
+      caretX, lineOfIndex, scrollBy, inlineRoom,
+      get lineHeight() { return lh; }, get charWidth() { return cw; },
     };
   };
 })(window);

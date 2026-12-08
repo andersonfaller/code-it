@@ -1,336 +1,368 @@
-/* code·it — main: keyboard → lexicon → composer → motifs, on paper; runs the frame loop */
-(function () {
+/* code·it — main: keyboard, live evaluation, results, themes, help, fullscreen, address. */
+(function (G) {
   'use strict';
-  const CI = window.CI;
+  const CI = G.CI, S = CI.syntax;
   const $ = (id) => document.getElementById(id);
-  const body = document.body;
-  const input = $('input'), paperCv = $('paper'), lifeCv = $('life'), textCv = $('text');
-  const help = $('help'), helpBtn = $('help-btn'), fsBtn = $('fs-btn');
+  const canvas = $('code'), ta = $('input'), help = $('help');
+  const editor = CI.createEditor(canvas);
 
-  const editor = CI.createEditor(textCv);
-  const composer = CI.createComposer();
-  const life = lifeCv.getContext('2d');
-  const MAX_LEN = 4000;
+  const app = { text: '', toks: [], chunks: [], keys: [], latest: { id: 0, fresh: new Map(), at: null }, version: 0 };
+  const lastGood = new Map();
+  let runId = 0, runTimer = 0, idleTimer = 0, lastEdit = -1e9, goalX = null, prevOutputs = new Map();
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* unavailable or full */ } },
+  };
+  let themeName = store.get('codeit.theme') || 'claro';
+  if (!CI.THEMES[themeName]) themeName = 'claro';
 
-  let dpr = 1, W = 1, H = 1, u = 1, lw = 3;
-  let text = '', caret = 0, time = 0;
-  let running = [], rr = 0;
-  let pending = null;        // {nodes, placed} waiting to be reconciled with the canvas
-  let lastReplay = -1e9;
-  const snaps = [];          // checkpoints: {c, canvas} = the canvas when nodes [0, c) were all drawn
-  const MAX_SNAPS = 4;
-
-  /* ---------- paper ---------- */
-  function paintPaper() {
-    paperCv.width = Math.round(W * dpr); paperCv.height = Math.round(H * dpr);
-    const g = paperCv.getContext('2d');
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = CI.PAPER;
-    g.fillRect(0, 0, W, H);
-    const R = CI.rng(0x9a9e7);
-    const n = Math.round((W * H) / 700);
-    for (let i = 0; i < n; i++) {
-      g.fillStyle = R() < 0.5 ? 'rgba(90,70,40,0.05)' : 'rgba(255,255,255,0.35)';
-      g.fillRect(R() * W, R() * H, R() < 0.9 ? 1 : 2, 1);
-    }
-  }
-
-  /* ---------- organisms on the chain ---------- */
-  function* chain(...gens) { for (const g of gens) if (g) yield* g; }
-
-  function instantiate(nd, pl) {
-    const e = {
-      x: pl.x, y: pl.y, r: pl.r, rot: pl.rot, n: nd.n, R: CI.rng(nd.seed), seed: nd.seed,
-      w: lw * (nd.accent ? 0.8 : 1), lw, conn: nd.conn,
-      f1: CI.COLORS[nd.c1], f2: CI.COLORS[nd.c2],
-    };
-    const motif = CI.motifs[nd.type] || CI.motifs.circle;
-    const gen = chain(
-      pl.root ? CI.ground(life, pl.root, u, lw) : null,
-      CI.link(life, e, pl.curve, composer.bezier, u),
-      motif(life, e)
-    );
-    return { key: nd.key, gen, steps: 0, done: false };
-  }
-
-  function resetCtx() {
-    life.setTransform(dpr, 0, 0, dpr, 0, 0);
-    life.globalCompositeOperation = 'source-over';
-    life.globalAlpha = 1;
-    life.lineCap = 'round';
-    life.lineJoin = 'round';
-  }
-
-  function step(rt, n) {
-    for (let k = 0; k < n && !rt.done; k++) {
-      resetCtx();
-      try {
-        if (rt.gen.next().done) rt.done = true;
-        else rt.steps++;
-      } catch (err) {
-        console.warn('code·it: motif failed', rt.key, err);
-        rt.done = true;
+  /* ---------- results ---------- */
+  const runner = CI.createRunner((m) => {
+    if (m.id !== runId) return;
+    const fresh = new Map();
+    const keys = app.runKeys || [];
+    if (m.type === 'done') {
+      for (const r of m.results) {
+        const entry = { items: r.items, err: r.err || null };
+        fresh.set(keys[r.i], entry);
+        if (!entry.err) lastGood.set(keys[r.i], entry);
       }
+      if (m.syntax) fresh.set(keys[m.syntax.i], { items: [], err: m.syntax.msg, syntax: true });
+    } else if (m.type === 'timeout') {
+      // the statements before the stuck one ran as before: keep their results
+      for (let i = 0; i < m.at; i++) { const r = app.latest.fresh.get(keys[i]); if (r && !r.err) fresh.set(keys[i], r); }
+      fresh.set(keys[m.at], { items: [], err: 'tempo esgotado (' + (m.ms / 1000) + ' s) — laço infinito? ctrl+enter tenta por mais tempo' });
     }
+    app.latest = { id: m.id, fresh };
+    if (lastGood.size > 2000) lastGood.clear();
+    buildOutputs();
+  });
+
+  function chunkKeys(src, chunks) {
+    const seen = new Map();
+    return chunks.map((c) => {
+      const k = src.slice(c.s, c.e).replace(/\s+/g, ' ').trim();
+      const n = (seen.get(k) || 0) + 1;
+      seen.set(k, n);
+      return k + '\u0000' + n;
+    });
   }
 
-  function clearLife() {
-    life.setTransform(1, 0, 0, 1, 0, 0);
-    life.clearRect(0, 0, lifeCv.width, lifeCv.height);
+  function buildOutputs() {
+    const map = new Map(), caret = ta.selectionStart, typing = performance.now() - lastEdit < 900;
+    app.chunks.forEach((ch, i) => {
+      const key = app.keys[i];
+      let res = app.latest.fresh.get(key), dim = false;
+      if (!res) { res = lastGood.get(key); dim = true; }
+      if (!res) return;
+      const here = caret >= ch.s && caret <= ch.e + 1;
+      let err = res.err, errDim = false, show = res;
+      if (err) {
+        const good = lastGood.get(key);
+        if (good) { show = good; dim = true; }
+        else show = { items: [] };
+        if (here && typing) errDim = true;
+        if (here && typing && good) err = null;
+      }
+      const line = editor.lineOfIndex(Math.max(ch.s, ch.e - 1));
+      const items = show.items || [];
+      const one = items.length === 1 ? items[0] : null;
+      let inline = null, block = items;
+      if (one && (one.t === 'val' || one.t === 'print') && !/\n/.test(one.s) && !(one.label && one.label.endsWith(':')) &&
+        one.s.length <= Math.max(12, editor.inlineRoom(line))) { inline = one; block = []; }
+      const prev = map.get(line);
+      if (prev) { // two statements on one line: join their inline results
+        if (inline && prev.inline) { prev.inline = { t: 'val', s: prev.inline.s + '   ' + inline.s, c: 'res' }; inline = null; }
+        prev.block = prev.block.concat(block);
+        prev.err = prev.err || err; prev.dim = prev.dim && dim;
+        return;
+      }
+      const o = { inline, block, dim, err, errDim, indent: S.indentAt(app.text, ch.s), src: show };
+      const old = prevOutputs.get(line);
+      if (old && old.src === show && old.dim === dim) o.born = old.born;
+      map.set(line, o);
+    });
+    prevOutputs = map;
+    editor.setOutputs(map);
   }
 
-  // Re-derive everything from the text. Nodes whose key survived keep their progress; when
-  // anything before the end changed, the canvas is rebuilt from the best checkpoint.
-  function sync(force) {
-    const lay = editor.layout(text);
-    const parsed = CI.parse(text);
-    editor.setText(text, parsed.kinds, parsed.colors, lay);
-    const placed = composer.compose(parsed.nodes, { w: W, h: H, u, lw, textBox: lay.textBox });
-    pending = { nodes: parsed.nodes, placed };
-    if (force) snaps.length = 0;
-    reconcile(force);
+  function run(timeout) {
+    clearTimeout(runTimer);
+    app.runKeys = app.keys;
+    runId = runner.run(CI.prepare(app.text, app.chunks), timeout || 1500);
   }
+  function scheduleRun() { clearTimeout(runTimer); runTimer = setTimeout(() => run(), 160); }
 
-  function reconcile(force) {
-    if (!pending) return;
-    const { nodes, placed } = pending;
-    let k = 0;
-    while (k < running.length && k < nodes.length && running[k].key === nodes[k].key) k++;
-    if (!force && k === running.length) {
-      for (let j = running.length; j < nodes.length; j++) running.push(instantiate(nodes[j], placed[j]));
-      pending = null;
-      return;
+  /* ---------- text ---------- */
+  function sync(fromInput) {
+    const t = ta.value;
+    const changed = t !== app.text;
+    if (changed) {
+      if (fromInput && t.length > app.text.length) {
+        let p = 0;
+        while (p < app.text.length && t.charCodeAt(p) === app.text.charCodeAt(p)) p++;
+        editor.noteTyped(p, p + (t.length - app.text.length), performance.now() / 1000);
+      }
+      app.text = t;
+      app.toks = S.classify(t, S.tokenize(t), CI.LIB);
+      app.chunks = S.split(t, app.toks);
+      app.keys = chunkKeys(t, app.chunks);
+      editor.setText(t, app.toks);
+      lastEdit = performance.now();
+      scheduleRun();
+      saveSoon();
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(buildOutputs, 950);
     }
-    const now = performance.now();
-    if (!force && now - lastReplay < 220) return; // while backspace is held, rebuild a few times per second
-    lastReplay = now;
-    pending = null;
-
-    while (snaps.length && snaps[snaps.length - 1].c > k) snaps.pop();
-    const snap = force ? null : snaps[snaps.length - 1];
-    const old = running;
-    clearLife();
-    running = [];
-    let j = 0;
-    if (snap) {
-      life.drawImage(snap.canvas, 0, 0);
-      for (; j < snap.c; j++) running.push({ key: nodes[j].key, gen: null, steps: old[j].steps, done: true });
-    }
-    for (; j < nodes.length; j++) {
-      const rt = instantiate(nodes[j], placed[j]);
-      const prev = j < k ? old[j] : null;
-      if (prev) step(rt, prev.done ? Infinity : prev.steps);
-      running.push(rt);
-    }
+    updateCaret();
+    if (changed) buildOutputs();
+  }
+  function updateCaret() {
+    const s = ta.selectionStart, e = ta.selectionEnd;
+    const c = ta.selectionDirection === 'backward' ? s : e;
+    editor.setCaret(c, s, e, s === e ? S.matchBracket(app.text, app.toks, s) : null);
   }
 
-  function snapshot() {
-    const c = running.length;
-    if (!c || (snaps.length && snaps[snaps.length - 1].c === c)) return;
-    const cv = snaps.length >= MAX_SNAPS ? snaps.splice(1, 1)[0].canvas : document.createElement('canvas');
-    cv.width = lifeCv.width; cv.height = lifeCv.height;
-    const g = cv.getContext('2d');
-    g.clearRect(0, 0, cv.width, cv.height);
-    g.drawImage(lifeCv, 0, 0);
-    snaps.push({ c, canvas: cv });
-  }
-
-  // draw the chain in order: a node starts once the one before it has been drawn
-  function grow(budgetMs) {
-    const t0 = performance.now();
-    let active = 0;
-    for (let i = 0; i < running.length; i++) {
-      const rt = running[i];
-      if (rt.done) continue;
-      step(rt, 1);
-      if (++active >= 3 || performance.now() - t0 > budgetMs) return false;
+  /* insert keeping the browser's undo history */
+  function insert(str, selectFrom, selectTo) {
+    ta.focus();
+    if (!document.execCommand || !document.execCommand('insertText', false, str)) {
+      ta.setRangeText(str, ta.selectionStart, ta.selectionEnd, 'end');
     }
-    return active === 0;
-  }
-
-  /* ---------- sizing ---------- */
-  function applySize() {
-    dpr = Math.min(2, window.devicePixelRatio || 1);
-    W = window.innerWidth; H = window.innerHeight;
-    u = CI.clamp(Math.min(W, H) / 900, 0.6, 1.6);
-    lw = CI.clamp(4.3 * u, 2.8, 6.5);
-    paintPaper();
-    lifeCv.width = Math.round(W * dpr);
-    lifeCv.height = Math.round(H * dpr);
-    editor.resize(W, H, dpr);
+    if (selectFrom !== undefined) ta.setSelectionRange(selectFrom, selectTo === undefined ? selectFrom : selectTo);
     sync(true);
   }
-  let resizeTimer = 0;
-  window.addEventListener('resize', () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(applySize, 140);
-  });
+  function replaceRange(a, b, str, ss, se) { ta.setSelectionRange(a, b); insert(str, ss, se); }
 
-  /* ---------- keyboard ---------- */
-  function onText() {
-    let t = input.value;
-    if (t.length > MAX_LEN) { t = t.slice(0, MAX_LEN); input.value = t; }
-    const old = text;
-    let p = 0;
-    while (p < old.length && p < t.length && old[p] === t[p]) p++;
-    let s = 0;
-    while (s < old.length - p && s < t.length - p && old[old.length - 1 - s] === t[t.length - 1 - s]) s++;
-    const insEnd = t.length - s;
-    text = t;
-    caret = input.selectionEnd;
-    sync(false);
-    if (insEnd > p) editor.noteTyped(p, insEnd, time);
-    scheduleHash();
-  }
-  input.addEventListener('input', onText);
+  const PAIRS = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'", '`': '`' };
+  const CLOSERS = new Set([')', ']', '}']);
 
-  input.addEventListener('keydown', (ev) => {
-    const k = ev.key;
-    if (k === 'Tab') {
-      ev.preventDefault();
-      input.setRangeText('  ', input.selectionStart, input.selectionEnd, 'end');
-      onText();
-    } else if ((ev.ctrlKey || ev.metaKey) && (k === 's' || k === 'S')) {
-      ev.preventDefault();
-      savePNG();
-    } else if (k === 'Escape') {
-      help.hidden = true;
+  function onKey(e) {
+    const mod = e.ctrlKey || e.metaKey, v = ta.value, s = ta.selectionStart, en = ta.selectionEnd;
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') goalX = null;
+    if (e.key === 'Escape') { if (!help.hidden) toggleHelp(false); return; }
+    if (e.key === 'Enter' && (mod || e.shiftKey)) { e.preventDefault(); run(mod ? 10000 : 3000); return; }
+    if (mod && (e.key === 's' || e.key === 'S')) { e.preventDefault(); download(); return; }
+    if (e.altKey && e.code === 'KeyT') { e.preventDefault(); cycleTheme(); return; }
+    if (mod && e.key === '/') { e.preventDefault(); toggleComment(); return; }
+    if (e.altKey || mod) return;
+
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const back = ta.selectionDirection === 'backward';
+      const focus = back ? s : en, anchor = back ? en : s;
+      if (goalX === null) goalX = editor.caretX(focus);
+      const nf = editor.moveVertical(focus, e.key === 'ArrowUp' ? -1 : 1, goalX);
+      if (e.shiftKey) ta.setSelectionRange(Math.min(anchor, nf), Math.max(anchor, nf), nf < anchor ? 'backward' : 'forward');
+      else ta.setSelectionRange(nf, nf);
+      updateCaret();
+      return;
     }
-    if (help.hidden) sleepUI();
-  });
-
-  function focusInput() {
-    if (document.activeElement !== input) input.focus({ preventScroll: true });
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const ls = S.lineStart(v, s);
+      let ind = '';
+      for (let i = ls; i < s && (v[i] === ' ' || v[i] === '\t'); i++) ind += v[i];
+      const before = v[s - 1], after = v[en];
+      if (before && '([{'.includes(before)) {
+        const inner = ind + '  ';
+        if (after === PAIRS[before]) insert('\n' + inner + '\n' + ind, s + 1 + inner.length);
+        else insert('\n' + inner);
+      } else insert('\n' + ind);
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const a = S.lineStart(v, s), b = en > s && v[en - 1] === '\n' ? en - 1 : en;
+      if (!e.shiftKey && s === en) { insert('  '); return; }
+      const block = v.slice(a, b);
+      const out = e.shiftKey ? block.replace(/^ {1,2}/gm, '') : block.replace(/^/gm, '  ');
+      replaceRange(a, b, out, s === en ? Math.max(a, s + (out.length - block.length)) : a, s === en ? undefined : a + out.length);
+      return;
+    }
+    if (e.key === 'Backspace' && s === en && s > 0 && PAIRS[v[s - 1]] && v[s] === PAIRS[v[s - 1]]) {
+      e.preventDefault();
+      replaceRange(s - 1, s + 1, '', s - 1);
+      return;
+    }
+    if (e.key.length !== 1) return;
+    const ch = e.key, next = v[en];
+    if ((CLOSERS.has(ch) || ch === '"' || ch === "'" || ch === '`') && s === en && next === ch) {
+      e.preventDefault();
+      ta.setSelectionRange(s + 1, s + 1);
+      updateCaret();
+      return;
+    }
+    if (PAIRS[ch]) {
+      const quote = !CLOSERS.has(PAIRS[ch]) && PAIRS[ch] === ch;
+      if (s !== en) { e.preventDefault(); insert(ch + v.slice(s, en) + PAIRS[ch], s + 1, en + 1); return; }
+      const prev = v[s - 1];
+      const okNext = next === undefined || /[\s)\]},;:]/.test(next);
+      const okPrev = !quote || prev === undefined || /[\s([{,=+\-*/:!?<>&|]/.test(prev);
+      if (okNext && okPrev) { e.preventDefault(); insert(ch + PAIRS[ch], s + 1); }
+    }
   }
-  document.addEventListener('pointerdown', (ev) => {
-    if (!ev.target.closest('#help, #ui')) help.hidden = true;
+
+  function toggleComment() {
+    const v = ta.value, s = ta.selectionStart, en = ta.selectionEnd;
+    const a = S.lineStart(v, s);
+    let b = v.indexOf('\n', en > s && v[en - 1] === '\n' ? en - 1 : en);
+    if (b < 0) b = v.length;
+    const block = v.slice(a, b), lines = block.split('\n');
+    const all = lines.every((l) => !l.trim() || /^\s*\/\//.test(l));
+    const out = lines.map((l) => (!l.trim() ? l : all ? l.replace(/^(\s*)\/\/ ?/, '$1') : l.replace(/^(\s*)/, '$1// '))).join('\n');
+    replaceRange(a, b, out, s === en ? CI.clamp(s + (out.length - block.length), a, a + out.length) : a, s === en ? undefined : a + out.length);
+  }
+
+  /* ---------- mouse (optional: click to place the caret) ---------- */
+  let dragging = false, dragAnchor = 0;
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const i = editor.indexAt(e.clientX, e.clientY);
+    dragAnchor = e.shiftKey ? ta.selectionStart : i;
+    dragging = true;
+    ta.focus();
+    ta.setSelectionRange(Math.min(dragAnchor, i), Math.max(dragAnchor, i), i < dragAnchor ? 'backward' : 'forward');
+    goalX = null;
+    updateCaret();
   });
-  document.addEventListener('click', focusInput);
-  input.addEventListener('blur', () => setTimeout(focusInput, 0));
-  window.addEventListener('focus', focusInput);
+  addEventListener('mousemove', (e) => {
+    wake();
+    if (!dragging) return;
+    const i = editor.indexAt(e.clientX, e.clientY);
+    ta.setSelectionRange(Math.min(dragAnchor, i), Math.max(dragAnchor, i), i < dragAnchor ? 'backward' : 'forward');
+    updateCaret();
+  });
+  addEventListener('mouseup', () => { dragging = false; });
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); editor.scrollBy(e.deltaY); }, { passive: false });
+
+  /* ---------- themes ---------- */
+  function applyTheme() {
+    const t = CI.THEMES[themeName];
+    editor.setTheme(t);
+    const r = document.documentElement.style;
+    r.setProperty('--bg', t.bg); r.setProperty('--fg', t.text); r.setProperty('--muted', t.muted);
+    r.setProperty('--panel', t.panel); r.setProperty('--rule', t.rule); r.setProperty('--accent', t.lib);
+    r.setProperty('--kw', t.kw); r.setProperty('--num', t.num); r.setProperty('--fn', t.lib); r.setProperty('--str', t.str);
+    document.documentElement.style.colorScheme = t.dark ? 'dark' : 'light';
+    document.querySelector('meta[name="theme-color"]').content = t.bg;
+    $('theme-btn').title = 'tema: ' + t.label + ' (alt+t)';
+  }
+  function cycleTheme() {
+    themeName = CI.THEME_ORDER[(CI.THEME_ORDER.indexOf(themeName) + 1) % CI.THEME_ORDER.length];
+    store.set('codeit.theme', themeName);
+    applyTheme();
+    flashNote(CI.THEMES[themeName].label);
+  }
+  let noteTimer = 0;
+  function flashNote(s) {
+    const n = $('note');
+    n.textContent = s; n.classList.add('show');
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => n.classList.remove('show'), 1100);
+  }
 
   /* ---------- help, fullscreen, idle ---------- */
-  helpBtn.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    help.hidden = !help.hidden;
-    focusInput();
+  function toggleHelp(force) {
+    const open = force === undefined ? help.hidden : force;
+    help.hidden = !open;
+    $('help-btn').setAttribute('aria-expanded', String(open));
+    ta.focus();
+  }
+  $('help-btn').addEventListener('click', () => toggleHelp());
+  $('theme-btn').addEventListener('click', () => { cycleTheme(); ta.focus(); });
+  help.addEventListener('click', (e) => {
+    const ex = e.target.closest('[data-ex]');
+    if (!ex) return;
+    const code = ex.textContent;
+    const v = ta.value;
+    ta.setSelectionRange(v.length, v.length);
+    insert((v && !v.endsWith('\n') ? '\n' : '') + code + '\n');
+    toggleHelp(false);
   });
-
-  const fsEnabled = document.fullscreenEnabled || document.webkitFullscreenEnabled;
-  if (!fsEnabled) body.classList.add('no-fs');
-  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
-  fsBtn.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    const root = document.documentElement;
-    if (fsElement()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    else {
-      const req = root.requestFullscreen || root.webkitRequestFullscreen;
-      const p = req && req.call(root);
-      if (p && p.catch) p.catch(() => {});
-    }
-    focusInput();
-  });
-  const onFs = () => body.classList.toggle('fs', !!fsElement());
+  const fsEl = document.documentElement;
+  const fsSupported = !!(fsEl.requestFullscreen || fsEl.webkitRequestFullscreen);
+  if (!fsSupported) document.body.classList.add('no-fs');
+  function toggleFullscreen() {
+    const on = document.fullscreenElement || document.webkitFullscreenElement;
+    if (on) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else (fsEl.requestFullscreen || fsEl.webkitRequestFullscreen).call(fsEl);
+    ta.focus();
+  }
+  $('fs-btn').addEventListener('click', toggleFullscreen);
+  const onFs = () => document.body.classList.toggle('fs', !!(document.fullscreenElement || document.webkitFullscreenElement));
   document.addEventListener('fullscreenchange', onFs);
   document.addEventListener('webkitfullscreenchange', onFs);
-
-  let idleTimer = 0;
-  function wakeUI() {
-    body.classList.remove('idle');
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(sleepUI, 2600);
-  }
-  function sleepUI() {
-    if (!help.hidden) return;
-    clearTimeout(idleTimer);
-    body.classList.add('idle');
-  }
-  window.addEventListener('mousemove', wakeUI);
-
-  /* ---------- save image ---------- */
-  function savePNG() {
-    const c = document.createElement('canvas');
-    c.width = lifeCv.width; c.height = lifeCv.height;
-    const g = c.getContext('2d');
-    g.drawImage(paperCv, 0, 0, c.width, c.height);
-    g.drawImage(lifeCv, 0, 0);
-    g.drawImage(textCv, 0, 0, c.width, c.height);
-    c.toBlob((b) => {
-      if (!b) return;
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(b);
-      a.download = 'code-it-' + CI.hash32(text).toString(36) + '.png';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    }, 'image/png');
+  let idleT = 0;
+  function wake() {
+    document.body.classList.remove('idle');
+    clearTimeout(idleT);
+    idleT = setTimeout(() => document.body.classList.add('idle'), 2600);
   }
 
-  /* ---------- the prompt lives in the URL hash (same text → same drawing) ---------- */
-  function encode(t) {
-    const bytes = new TextEncoder().encode(t);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  /* ---------- address & storage ---------- */
+  let saveT = 0;
+  function saveSoon() {
+    clearTimeout(saveT);
+    saveT = setTimeout(() => {
+      const h = app.text ? '#' + CI.encode(app.text) : ' ';
+      try { history.replaceState(null, '', h === ' ' ? location.pathname + location.search : h); } catch (e) { /* sandboxed */ }
+      store.set('codeit.code', app.text);
+    }, 500);
   }
-  function decode(s) {
-    const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
-    return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+  function load() {
+    const h = location.hash.slice(1);
+    const fromHash = h ? CI.decode(h) : null;
+    const t = fromHash !== null ? fromHash : store.get('codeit.code') || '';
+    ta.value = t;
+    ta.setSelectionRange(t.length, t.length);
+    sync(false);
+    run();
   }
-  let hashTimer = 0;
-  function scheduleHash() {
-    clearTimeout(hashTimer);
-    hashTimer = setTimeout(() => {
-      try {
-        history.replaceState(null, '', text ? '#' + encode(text) : location.pathname + location.search);
-      } catch (e) { /* sandboxed frames may refuse */ }
-    }, 700);
+  addEventListener('hashchange', () => {
+    const h = location.hash.slice(1), t = h ? CI.decode(h) : '';
+    if (t !== null && t !== app.text) { ta.value = t; sync(false); }
+  });
+  function download() {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([app.text], { type: 'text/javascript' }));
+    a.download = 'code-it.js';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    flashNote('código salvo');
   }
-  function loadFromHash() {
-    if (location.hash.length < 2) return false;
-    try {
-      const t = decode(location.hash.slice(1)).slice(0, MAX_LEN);
-      if (t === text) return true;
-      input.value = t;
-      text = t;
-      caret = t.length;
-      input.setSelectionRange(t.length, t.length);
-      sync(false);
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-  window.addEventListener('hashchange', () => {
-    let t = null;
-    try { t = decode(location.hash.slice(1)); } catch (e) { return; }
-    if (location.hash.length > 1 && t !== text) {
-      text = ''; running = []; snaps.length = 0; clearLife();
-      loadFromHash();
-    }
+
+  /* ---------- wiring ---------- */
+  ta.addEventListener('input', () => sync(true));
+  ta.addEventListener('keydown', (e) => { onKey(e); wake(); });
+  ta.addEventListener('keyup', updateCaret);
+  ta.addEventListener('select', updateCaret);
+  document.addEventListener('selectionchange', () => { if (document.activeElement === ta) updateCaret(); });
+  ta.addEventListener('blur', () => setTimeout(() => { if (help.hidden || !help.contains(document.activeElement)) ta.focus({ preventScroll: true }); }, 0));
+  addEventListener('keydown', (e) => {
+    if (document.activeElement !== ta && !(e.target && e.target.closest && e.target.closest('#help'))) ta.focus();
   });
 
-  /* ---------- frame loop ---------- */
+  function size() {
+    editor.resize(innerWidth, innerHeight, Math.min(2, devicePixelRatio || 1));
+    buildOutputs();
+  }
+  addEventListener('resize', size);
+
   let last = performance.now();
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    time += dt;
-    caret = input.selectionEnd;
-    if (pending) reconcile(false);
-    if (grow(10) && !pending) snapshot();
-    editor.render(time, dt, caret);
-    const [cx, cy] = editor.caretXY(caret);
-    input.style.transform = 'translate(' + Math.round(cx) + 'px,' + Math.round(cy) + 'px)';
+    editor.render(now / 1000, dt);
     requestAnimationFrame(frame);
   }
 
-  applySize();
-  loadFromHash();
-  focusInput();
-  wakeUI();
+  applyTheme();
+  size();
+  load();
+  ta.focus();
+  wake();
   requestAnimationFrame(frame);
-
-  CI.app = { get text() { return text; }, get running() { return running; } };
-})();
+  CI.app = app;
+})(window);

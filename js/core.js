@@ -1,171 +1,74 @@
-/* code·it — core: hashing, seeded randomness, noise, palette, ink drawing helpers */
+/* code·it — core: shared helpers and the four themes. */
 (function (G) {
   'use strict';
   const CI = (G.CI = G.CI || {});
-  const TAU = Math.PI * 2;
-  const { max } = Math;
 
-  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-  const lerp = (a, b, t) => a + (b - a) * t;
+  CI.clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+  CI.lerp = (a, b, t) => a + (b - a) * t;
+  CI.TAU = Math.PI * 2;
+  CI.FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace';
 
-  /* ---------- hashing ---------- */
-  function mix32(h) {
-    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b);
-    h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35);
-    h ^= h >>> 16;
-    return h >>> 0;
-  }
-  const FNV0 = 0x811c9dc5;
-  const fnvStep = (h, code) => Math.imul(h ^ code, 0x01000193) >>> 0;
-  function hash32(str, seed) {
-    let h = seed === undefined ? FNV0 : seed >>> 0;
-    for (let i = 0; i < str.length; i++) h = fnvStep(h, str.charCodeAt(i));
-    return mix32(h);
-  }
-
-  /* ---------- seeded PRNG (mulberry32) ---------- */
-  function rng(seed) {
-    let a = seed >>> 0;
-    const R = function () {
-      a = (a + 0x6d2b79f5) >>> 0;
-      let t = a;
-      t = Math.imul(t ^ (t >>> 15), t | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-    R.range = (lo, hi) => lo + (hi - lo) * R();
-    R.int = (lo, hi) => Math.floor(lo + (hi - lo + 1) * R());
-    R.pick = (arr) => arr[Math.floor(R() * arr.length)];
-    R.sign = () => (R() < 0.5 ? -1 : 1);
-    return R;
-  }
-
-  /* ---------- 2D simplex noise ---------- */
-  function makeNoise(seed) {
-    const R = rng(seed);
-    const p = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) p[i] = i;
-    for (let i = 255; i > 0; i--) {
-      const j = Math.floor(R() * (i + 1));
-      const t = p[i]; p[i] = p[j]; p[j] = t;
-    }
-    const perm = new Uint8Array(512);
-    for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
-    const gx = [1, -1, 1, -1, 1, -1, 0, 0];
-    const gy = [1, 1, -1, -1, 0, 0, 1, -1];
-    const F2 = 0.5 * (Math.sqrt(3) - 1);
-    const G2 = (3 - Math.sqrt(3)) / 6;
-    return function noise2(xin, yin) {
-      const s = (xin + yin) * F2;
-      const i = Math.floor(xin + s), j = Math.floor(yin + s);
-      const t = (i + j) * G2;
-      const x0 = xin - (i - t), y0 = yin - (j - t);
-      const i1 = x0 > y0 ? 1 : 0, j1 = 1 - i1;
-      const x1 = x0 - i1 + G2, y1 = y0 - j1 + G2;
-      const x2 = x0 - 1 + 2 * G2, y2 = y0 - 1 + 2 * G2;
-      const ii = i & 255, jj = j & 255;
-      let n = 0, g;
-      let t0 = 0.5 - x0 * x0 - y0 * y0;
-      if (t0 > 0) { g = perm[ii + perm[jj]] & 7; t0 *= t0; n += t0 * t0 * (gx[g] * x0 + gy[g] * y0); }
-      let t1 = 0.5 - x1 * x1 - y1 * y1;
-      if (t1 > 0) { g = perm[ii + i1 + perm[jj + j1]] & 7; t1 *= t1; n += t1 * t1 * (gx[g] * x1 + gy[g] * y1); }
-      let t2 = 0.5 - x2 * x2 - y2 * y2;
-      if (t2 > 0) { g = perm[ii + 1 + perm[jj + 1]] & 7; t2 *= t2; n += t2 * t2 * (gx[g] * x2 + gy[g] * y2); }
-      return 70 * n;
-    };
-  }
-
-  const angleDiff = (target, a) => {
-    let d = (target - a) % TAU;
-    if (d > Math.PI) d -= TAU;
-    if (d < -Math.PI) d += TAU;
-    return d;
+  const SOL = {
+    yellow: '#b58900', orange: '#cb4b16', red: '#dc322f', magenta: '#d33682',
+    violet: '#6c71c4', blue: '#268bd2', cyan: '#2aa198', green: '#859900',
+  };
+  const solTokens = {
+    kw: SOL.green, lit: SOL.violet, num: SOL.magenta, str: SOL.cyan, fn: SOL.blue, lib: SOL.yellow,
+    res: SOL.blue, err: SOL.red, warn: SOL.orange,
+    palette: [SOL.blue, SOL.red, SOL.green, SOL.orange, SOL.violet, SOL.cyan, SOL.magenta, SOL.yellow],
+    flash: [SOL.red, SOL.blue, SOL.yellow, SOL.green, SOL.magenta, SOL.orange, SOL.violet, SOL.cyan],
   };
 
-  /* ---------- palette: flat, bold colours on paper, black ink ---------- */
-  const PAPER = '#f7f3ea';
-  const COLORS = {
-    red: '#e8412c', vermilion: '#ff6b35', orange: '#ff9f1c', yellow: '#ffcf21',
-    green: '#14995b', leaf: '#74c044', teal: '#00a6a0', blue: '#2350d8', sky: '#4fb6ff',
-    violet: '#7b4ddb', pink: '#ff6fae', brown: '#a0623a', white: '#fffdf7', ink: '#161616',
+  /* every colour the page uses, per theme */
+  CI.THEMES = {
+    claro: {
+      label: 'claro', dark: false,
+      bg: '#f7f3ea', text: '#22211e', muted: '#9a9383', com: '#aaa395', op: '#6b665b',
+      kw: '#b4233c', lit: '#7b3fb5', num: '#1f5fbf', str: '#2f8a3a', fn: '#c25e00', lib: '#0f7c8a',
+      res: '#1f5fbf', err: '#c62828', warn: '#b86e00',
+      caret: '#22211e', sel: 'rgba(31,95,191,0.18)', rule: '#ddd5c4', panel: '#fffdf8',
+      grid: '#ebe4d6', axis: '#8f897b', match: 'rgba(196,94,0,0.22)',
+      palette: ['#1f5fbf', '#d1362f', '#2f8a3a', '#e08a00', '#7b3fb5', '#0f8a8a', '#d94f9c', '#6b4f2a'],
+      flash: ['#d1362f', '#1f5fbf', '#e0a100', '#2f8a3a', '#d94f9c', '#e06a00', '#7b3fb5', '#0f8a8a'],
+    },
+    escuro: {
+      label: 'escuro', dark: true,
+      bg: '#15161a', text: '#e8e5dc', muted: '#76756e', com: '#62636b', op: '#aaa79d',
+      kw: '#ff6b81', lit: '#c39bff', num: '#7cb7ff', str: '#9be08a', fn: '#ffb454', lib: '#5fd4d4',
+      res: '#8fd3ff', err: '#ff6b6b', warn: '#ffb454',
+      caret: '#f2efe6', sel: 'rgba(124,183,255,0.24)', rule: '#2d2f36', panel: '#1b1c21',
+      grid: '#26282e', axis: '#7b7a73', match: 'rgba(255,180,84,0.25)',
+      palette: ['#7cb7ff', '#ff6b6b', '#9be08a', '#ffb454', '#c39bff', '#5fd4d4', '#ff8fd0', '#d8c08a'],
+      flash: ['#ff6b81', '#7cb7ff', '#ffd25e', '#9be08a', '#ff8fd0', '#ffb454', '#c39bff', '#5fd4d4'],
+    },
+    'solarized claro': Object.assign({
+      label: 'solarized claro', dark: false,
+      bg: '#fdf6e3', text: '#586e75', muted: '#93a1a1', com: '#93a1a1', op: '#657b83',
+      caret: '#073642', sel: 'rgba(38,139,210,0.18)', rule: '#e6dec6', panel: '#fffbef',
+      grid: '#eee8d5', axis: '#93a1a1', match: 'rgba(181,137,0,0.25)',
+    }, solTokens),
+    'solarized escuro': Object.assign({
+      label: 'solarized escuro', dark: true,
+      bg: '#002b36', text: '#93a1a1', muted: '#5b7279', com: '#586e75', op: '#839496',
+      caret: '#eee8d5', sel: 'rgba(38,139,210,0.3)', rule: '#0b4150', panel: '#03313d',
+      grid: '#0a3c48', axis: '#657b83', match: 'rgba(181,137,0,0.3)',
+    }, solTokens),
   };
-  const COLOR_NAMES = Object.keys(COLORS);
-  // darker twins, legible as text on paper
-  const TEXT_COLORS = Object.assign({}, COLORS, {
-    yellow: '#c79500', orange: '#e07800', leaf: '#3f8f22', sky: '#1683dc', pink: '#e2408a',
-    vermilion: '#e8501a', white: '#161616',
-  });
-  const INK = COLORS.ink;
+  CI.THEME_ORDER = ['claro', 'escuro', 'solarized claro', 'solarized escuro'];
 
-  /* ---------- ink helpers: everything gets a strong black contour ---------- */
-  const D = {
-    ink(ctx, w) {
-      ctx.lineWidth = w; ctx.strokeStyle = INK; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-    },
-    finish(ctx, fill, w) {
-      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-      if (w) { D.ink(ctx, w); ctx.stroke(); }
-    },
-    circle(ctx, x, y, r, fill, w) {
-      ctx.beginPath(); ctx.arc(x, y, max(0.5, r), 0, TAU); D.finish(ctx, fill, w);
-    },
-    ellipse(ctx, x, y, rx, ry, rot, fill, w) {
-      ctx.beginPath(); ctx.ellipse(x, y, max(0.5, rx), max(0.5, ry), rot || 0, 0, TAU); D.finish(ctx, fill, w);
-    },
-    poly(ctx, pts, fill, w, open) {
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-      if (!open) ctx.closePath();
-      D.finish(ctx, fill, w);
-    },
-    line(ctx, x1, y1, x2, y2, w) {
-      D.ink(ctx, w);
-      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-    },
-    // a coloured band with an ink contour (polyline)
-    band(ctx, pts, color, bw, w) {
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-      ctx.lineWidth = bw + 2 * w; ctx.strokeStyle = INK; ctx.stroke();
-      ctx.lineWidth = bw; ctx.strokeStyle = color; ctx.stroke();
-    },
-    // union of circles with a single outer contour
-    blob(ctx, circles, fill, w) {
-      D.ink(ctx, w * 2);
-      for (const c of circles) { ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, TAU); ctx.stroke(); }
-      ctx.fillStyle = fill;
-      for (const c of circles) { ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, TAU); ctx.fill(); }
-    },
-    leaf(ctx, x, y, a, len, wid, fill, w) {
-      ctx.save();
-      ctx.translate(x, y); ctx.rotate(a);
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.quadraticCurveTo(len * 0.5, -wid, len, 0);
-      ctx.quadraticCurveTo(len * 0.5, wid, 0, 0);
-      D.finish(ctx, fill, w);
-      D.ink(ctx, w * 0.6);
-      ctx.beginPath(); ctx.moveTo(len * 0.12, 0); ctx.lineTo(len * 0.72, 0); ctx.stroke();
-      ctx.restore();
-    },
-    // drop pointing up, centred on (x, y)
-    drop(ctx, x, y, r, fill, w) {
-      ctx.beginPath();
-      ctx.moveTo(x, y - r * 1.25);
-      ctx.bezierCurveTo(x + r * 0.35, y - r * 0.6, x + r, y - r * 0.1, x + r, y + r * 0.3);
-      ctx.arc(x, y + r * 0.3, r, 0, Math.PI);
-      ctx.bezierCurveTo(x - r, y - r * 0.1, x - r * 0.35, y - r * 0.6, x, y - r * 1.25);
-      ctx.closePath();
-      D.finish(ctx, fill, w);
-    },
+  /* text <-> url-safe base64 (the code lives in the address, so a link reopens it) */
+  CI.encode = (s) => {
+    const b = new TextEncoder().encode(s);
+    let bin = '';
+    for (let i = 0; i < b.length; i++) bin += String.fromCharCode(b[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   };
-
-  Object.assign(CI, {
-    TAU, clamp, lerp, mix32, fnvStep, FNV0, hash32, rng, makeNoise, angleDiff,
-    PAPER, INK, COLORS, COLOR_NAMES, TEXT_COLORS, D,
-    motifs: CI.motifs || {},
-  });
+  CI.decode = (s) => {
+    try {
+      const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+      const b = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(b);
+    } catch (e) { return null; }
+  };
 })(window);

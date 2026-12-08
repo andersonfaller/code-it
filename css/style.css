@@ -1,17 +1,23 @@
+:root {
+  --bg: #f7f3ea; --fg: #22211e; --muted: #9a9383; --panel: #fffdf8; --rule: #ddd5c4;
+  --accent: #0f7c8a; --kw: #b4233c; --num: #1f5fbf; --fn: #0f7c8a; --str: #2f8a3a;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
+}
+
 html, body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  background: #f7f3ea;
-  color: #161616;
+  background: var(--bg);
+  color: var(--fg);
   cursor: text;
   -webkit-font-smoothing: antialiased;
   touch-action: manipulation;
+  transition: background 0.3s ease;
 }
-
 body.idle { cursor: none; }
 
-canvas {
+#code {
   position: fixed;
   inset: 0;
   width: 100%;
@@ -19,11 +25,7 @@ canvas {
   display: block;
 }
 
-#paper { z-index: 0; }
-#life  { z-index: 1; }
-#text  { z-index: 2; }
-
-/* invisible input that receives the keyboard (keeps dead keys / IME working) */
+/* invisible input that receives the keyboard (keeps dead keys, IME, undo and paste working) */
 #input {
   position: fixed;
   left: 0;
@@ -52,12 +54,12 @@ canvas {
   z-index: 5;
   display: flex;
   gap: 8px;
-  opacity: 0.45;
+  opacity: 0.42;
   transition: opacity 0.6s ease;
 }
-#ui:hover { opacity: 0.9; }
-body.idle #ui { opacity: 0.12; }
-body.idle #ui:hover { opacity: 0.9; }
+#ui:hover, #ui:focus-within { opacity: 0.95; }
+body.idle #ui { opacity: 0.1; }
+body.idle #ui:hover { opacity: 0.95; }
 
 #ui button {
   width: 24px;
@@ -65,41 +67,64 @@ body.idle #ui:hover { opacity: 0.9; }
   padding: 0;
   display: grid;
   place-items: center;
-  border: 1.5px solid #161616;
+  border: 1.5px solid var(--fg);
   border-radius: 50%;
-  background: #f7f3ea;
-  color: #161616;
-  font: 11px/1 ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  background: var(--bg);
+  color: var(--fg);
+  font: 11px/1 var(--mono);
   cursor: pointer;
 }
-#ui button:focus-visible { outline: 2px solid #2350d8; outline-offset: 2px; }
-#ui svg {
-  width: 10px;
-  height: 10px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-}
-body.fs #fs-btn svg { transform: rotate(45deg) scale(0.85); }
+#ui button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#ui svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#theme-btn svg path { fill: currentColor; stroke: none; }
 body.no-fs #fs-btn { display: none; }
+body.fs #fs-btn svg { transform: rotate(180deg); }
+
+#note {
+  position: fixed;
+  right: 18px;
+  bottom: 50px;
+  z-index: 5;
+  font: 12px/1 var(--mono);
+  color: var(--muted);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  pointer-events: none;
+}
+#note.show { opacity: 1; transform: none; }
 
 #help {
   position: fixed;
   right: 18px;
   bottom: 52px;
-  z-index: 5;
-  max-width: 280px;
-  padding: 14px 18px 12px;
-  border: 2px solid #161616;
-  border-radius: 6px;
-  background: #fffdf7;
-  box-shadow: 4px 4px 0 #161616;
-  color: rgba(22, 22, 22, 0.7);
-  font: 12px/1.7 ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  z-index: 6;
+  width: min(380px, calc(100vw - 36px));
+  max-height: calc(100vh - 80px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 14px 16px 12px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+  font: 12.5px/1.55 var(--mono);
   cursor: default;
 }
-#help[hidden] { display: none; }
-#help p { margin: 0; }
-#help .lead { color: #161616; margin-bottom: 8px; }
-#help pre { margin: 0 0 10px; font: inherit; color: rgba(22, 22, 22, 0.5); }
-#help b { font-weight: normal; color: #161616; box-shadow: inset 0 -3px 0 #ffcf21; }
+#help p { margin: 0 0 10px; }
+#help .lead { color: var(--muted); }
+#help pre {
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  border-left: 2px solid var(--rule);
+  font: inherit;
+  white-space: pre;
+  overflow-x: auto;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+#help pre:hover { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+#help .fns { margin-top: 12px; color: var(--muted); }
+#help b { font-weight: normal; color: var(--fn); }
+#help .keys { margin: 0; color: var(--muted); font-size: 11.5px; }
